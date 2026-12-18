@@ -362,6 +362,14 @@ function _reconnectServer(server) {
     return;
   }
 
+  // A failed reregister also ends in a Disconnected, don't start a second timer
+  this._reconnecting = this._reconnecting || {};
+  if (this._reconnecting[key]) {
+    debug('HAPevent reregister already scheduled', server);
+    return;
+  }
+  this._reconnecting[key] = true;
+
   _emitRegistryStatus.call(this, server, key, -70402);
   var reconnectTimer = setInterval(function () {
     var body = JSON.stringify({
@@ -382,6 +390,7 @@ function _reconnectServer(server) {
       debug('HAPevent event reregister succeeded', server);
       _emitRegistryStatus.call(this, server, key, true);
       clearInterval(reconnectTimer);
+      delete this._reconnecting[key];
     }
   }
 }

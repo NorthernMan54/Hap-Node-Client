@@ -110,4 +110,40 @@ describe('Homebridge disconnects', () => {
     await expect(back).resolves.toEqual([{ host, port, aid: 9, iid: 10, status: true }]);
     expect(requests[1]).toContain('authorization: 111-11-111');
   });
+
+  test('after registration: a reset connection reports not responding, then reregisters', async () => {
+    addInstance('AA:05');
+    onRequest = socket => socket.write(registered);
+    await new Promise(resolve => client.HAPeventByDeviceID('AA:05', body, resolve));
+
+    const lost = nextEvent();
+    sockets[0].resetAndDestroy();
+    await expect(lost).resolves.toEqual([{ deviceID: 'AA:05', aid: 9, iid: 10, status: -70402 }]);
+
+    const back = nextEvent();
+    jest.advanceTimersByTime(60000);
+    await expect(back).resolves.toEqual([{ deviceID: 'AA:05', aid: 9, iid: 10, status: true }]);
+  });
+
+  test('a reregister that times out is retried after a minute, without extra timers', async () => {
+    addInstance('AA:06');
+    client.reqTimeout = 100;
+    onRequest = socket => socket.write(registered);
+    await new Promise(resolve => client.HAPeventByDeviceID('AA:06', body, resolve));
+
+    const lost = nextEvent();
+    sockets[0].end();
+    await lost;
+
+    onRequest = () => { }; // bridge accepts but no longer answers
+    const failed = nextEvent();
+    jest.advanceTimersByTime(60000);
+    await expect(failed).resolves.toEqual([{ deviceID: 'AA:06', aid: 9, iid: 10, status: -70402 }]);
+
+    addInstance('AA:06'); // a failed registration drops the mDNS cache entry
+    onRequest = socket => socket.write(registered);
+    const back = nextEvent();
+    jest.advanceTimersByTime(60000);
+    await expect(back).resolves.toEqual([{ deviceID: 'AA:06', aid: 9, iid: 10, status: true }]);
+  });
 });
