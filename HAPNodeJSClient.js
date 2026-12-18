@@ -7,7 +7,7 @@ const axiosRetry = require('axios-retry').default;
 var inherits = require('util').inherits;
 var debug = require('debug')('hapNodeJSClient');
 var bonjour = require('bonjour-hap')();
-var ip = require('ip');
+var ip = require('neoip');
 var normalizeUUID = require('./lib/util.js').normalizeUUID;
 
 axiosRetry(axios, { retries: 3 });
@@ -353,82 +353,74 @@ HAPNodeJSClient.prototype.HAPcontrol = function (ipAddress, port, body, callback
 
 function _reconnectServer(server) {
   debug('HAPevent events Reregister', server);
-  // debug('This', this, server);
-  var events = [];
-  this.eventRegistry[server.deviceID].forEach(function (device) {
-    events.push({
-      deviceID: server.deviceID,
+  // Events are registered by deviceID ( HAPeventByDeviceID ) or by ip:port ( HAPevent )
+  var key = server.deviceID || server.server;
+
+  if (!this.eventRegistry[key]) {
+    // Disconnected before an event registration completed, so there is nothing to reregister
+    debug('HAPevent no events registered, skipping reregister', server);
+    return;
+  }
+
+  // A failed reregister also ends in a Disconnected, don't start a second timer
+  this._reconnecting = this._reconnecting || {};
+  if (this._reconnecting[key]) {
+    debug('HAPevent reregister already scheduled', server);
+    return;
+  }
+  this._reconnecting[key] = true;
+
+  _emitRegistryStatus.call(this, server, key, -70402);
+  var reconnectTimer = setInterval(function () {
+    var body = JSON.stringify({
+      characteristics: this.eventRegistry[key]
+    });
+    if (server.deviceID) {
+      this.HAPeventByDeviceID(server.deviceID, body, clearTimer.bind(this));
+    } else {
+      this.HAPevent(key.split(':')[0], key.split(':')[1], body, clearTimer.bind(this));
+    }
+  }.bind(this), 60000);
+
+  function clearTimer(err) {
+    if (err) {
+      debug('HAPevent event reregister failed, retry in 60', server);
+      _emitRegistryStatus.call(this, server, key, -70402);
+    } else {
+      debug('HAPevent event reregister succeeded', server);
+      _emitRegistryStatus.call(this, server, key, true);
+      clearInterval(reconnectTimer);
+      delete this._reconnecting[key];
+    }
+  }
+}
+
+/**
+ * _emitRegistryStatus - Send an event with the given status for every characteristic registered with a homebridge instance
+ *
+ * @param  {type} server IP Address and port, and deviceID of the homebridge instance
+ * @param  {type} key    Key of the instance in the event registry
+ * @param  {type} status true when connected, -70402 when not responding
+ */
+
+function _emitRegistryStatus(server, key, status) {
+  var source = server.deviceID ? {
+    deviceID: server.deviceID
+  } : {
+    host: key.split(':')[0],
+    port: parseInt(key.split(':')[1])
+  };
+  var events = this.eventRegistry[key].map(function (device) {
+    return Object.assign({}, source, {
       aid: device.aid,
       iid: device.iid,
-      status: -70402
+      status: status
     });
   });
   this.emit('hapEvent', events);
-  // this.emit(events[0].host + events[0].port + events[0].aid, events);
   events.forEach(function (event) {
-    // debug('hapEvent', event.host + event.port + event.aid + event.iid, event);
-    // this.emit(event.host + event.port + event.aid + event.iid, event);
-    this.emit(event.deviceID + event.aid + event.iid, event);
+    this.emit((event.deviceID || event.host + event.port) + event.aid + event.iid, event);
   }.bind(this));
-  var reconnectTimer;
-  if (server.deviceID) {
-    reconnectTimer = setInterval(function () {
-      this.HAPeventByDeviceID(server.deviceID, JSON.stringify({
-        characteristics: this.eventRegistry[server.deviceID]
-      }), clearTimer.bind(this));
-    }.bind(this), 60000);
-  } else {
-    reconnectTimer = setInterval(function () {
-      this.HAPevent(server.server.split(':')[0], server.server.split(':')[1], JSON.stringify({
-        characteristics: this.eventRegistry[server.server]
-      }), clearTimer.bind(this));
-    }.bind(this), 60000);
-  }
-
-  function clearTimer(err, rsp) {
-    var events = [];
-    if (err) {
-      debug('HAPevent event reregister failed, retry in 60', server);
-      /*
-       *
-       * [{"host":"192.168.1.13","port":43787,"deviceID":"76:59:CE:25:B9:6E","aid":1,"iid":13,"value":true,"status":true}]
-       */
-      debug('clearTimer', server, this.eventRegistry[server.deviceID]);
-      this.eventRegistry[server.deviceID].forEach(function (device) {
-        events.push({
-          deviceID: server.deviceID,
-          aid: device.aid,
-          iid: device.iid,
-          status: -70402
-        });
-      });
-      this.emit('hapEvent', events);
-      // this.emit(events[0].host + events[0].port + events[0].aid, events);
-      events.forEach(function (event) {
-        // debug('hapEvent', event.host + event.port + event.aid + event.iid, event);
-        // this.emit(event.host + event.port + event.aid + event.iid, event);
-        this.emit(event.deviceID + event.aid + event.iid, event);
-      }.bind(this));
-    } else {
-      debug('HAPevent event reregister succeeded', server);
-      this.eventRegistry[server.deviceID].forEach(function (device) {
-        events.push({
-          deviceID: server.deviceID,
-          aid: device.aid,
-          iid: device.iid,
-          status: true
-        });
-      });
-      this.emit('hapEvent', events);
-      // this.emit(events[0].host + events[0].port + events[0].aid, events);
-      events.forEach(function (event) {
-        // debug('hapEvent', event.host + event.port + event.aid + event.iid, event);
-        // this.emit(event.host + event.port + event.aid + event.iid, event);
-        this.emit(event.deviceID + event.aid + event.iid, event);
-      }.bind(this));
-      clearInterval(reconnectTimer);
-    }
-  }
 }
 
 /**
@@ -518,7 +510,7 @@ HAPNodeJSClient.prototype.HAPevent = function (ipAddress, port, body, callback, 
   hapRequest({
     eventBus: this._eventBus,
     method: 'PUT',
-    url: instance.url + '/characteristics',
+    url: (instance ? instance.url : 'http://' + ipAddress + ':' + port) + '/characteristics',
     timeout: this.reqTimeout,
     headers: {
       'Content-Type': 'Application/json',
