@@ -21,7 +21,7 @@
     "axios": "^1.22.0",
     "axios-retry": "4.5.0",
     "better-queue": "3.8.12",
-    "bonjour-hap": "3.8.0",
+    "bonjour-hap": "3.11.1",
     "buffer": "6.0.3",
     "debug": "4.4.3",
     "extend": "3.0.2",
