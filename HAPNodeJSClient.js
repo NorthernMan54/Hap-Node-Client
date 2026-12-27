@@ -16,6 +16,7 @@ var discovered = [];
 var mdnsCache = {};
 var populateCache = false;
 var populateCacheTimeout;
+var destroyed = false;
 
 var filter = false;
 var pins = {};
@@ -153,6 +154,12 @@ function _mdnsError(deviceID) {
 
 function _populateCache(timeout, discovery, callback) {
   // debug('_populateCache', populateCache);
+  // bonjour-hap 3.11 throws from find() once destroy() has run, so a late lookup
+  // (e.g. an in-flight request failing after shutdown) must not reach it
+  if (destroyed) {
+    callback();
+    return;
+  }
   if (!populateCache) {
     populateCache = true;
     // debug('_populateCache', new Error().stack);
@@ -219,6 +226,7 @@ function _findPinByKey(key) {
    * Destroy and shutdown HAPNodeJSClient - Used by testing
    */
   HAPNodeJSClient.prototype.destroy = function() {
+    destroyed = true;
     clearInterval(this.discoveryTimer);
     clearInterval(populateCacheTimeout);
     bonjour.destroy();
